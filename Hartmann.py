@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 Shack-Hartmann wavefront sensor : camera (camera.py) + wavefront widget
-(hartmannWavefront.py). The wavefront window opens with the camera, and can
-be reopened with the 'Wavefront' button.
+(hartmannWavefront.py). Only the camera window opens at start; the wavefront
+window is opened with the 'Wavefront' button.
 
 @author: juliengautier
 """
@@ -57,5 +57,4 @@ if __name__ == "__main__":
     appli.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt6'))
     e = HARTMANN(cam='Hartmann', scan=False, motRSAI=False)
     e.show()
-    e.openWavefront()
     sys.exit(appli.exec())

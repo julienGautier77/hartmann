@@ -1450,6 +1450,7 @@ class WAVEFRONT(QWidget):
         except Exception:
             pass
         self.pupilROIs = []
+        self.camPupilROIs = []  # those on the camera image : shown only with this window open
         pen = pg.mkPen('#00e5ff', width=2)
         for plot in plots:
             roi = pg.CircleROI([0, 0], [100, 100], pen=pen, hoverPen=pg.mkPen('y', width=2))
@@ -1461,6 +1462,8 @@ class WAVEFRONT(QWidget):
             roi.sigRegionChanged.connect(self.pupilROIMoved)
             roi.sigRegionChangeFinished.connect(self.pupilROIFinished)
             self.pupilROIs.append((roi, cross))
+            if plot is not self.spotPlot:
+                self.camPupilROIs.append(roi)
         self.placePupilROI()
         self.showPupilROI()
 
@@ -1484,8 +1487,9 @@ class WAVEFRONT(QWidget):
         if on and self.userPupil is None:
             self.resetPupilCircle()
         for roi, cross in self.pupilROIs:
-            roi.setVisible(on)
-            cross.setVisible(on)
+            vis = on and (self.isWinOpen or roi not in self.camPupilROIs)
+            roi.setVisible(vis)
+            cross.setVisible(vis)
 
     def resetPupilCircle(self):
         '''
@@ -1520,6 +1524,7 @@ class WAVEFRONT(QWidget):
 
     def showEvent(self, event):
         self.isWinOpen = True
+        self.showPupilROI()
         super().showEvent(event)
 
     # ----- images
@@ -2339,6 +2344,7 @@ class WAVEFRONT(QWidget):
         self.pending = None
         self.thread.wait(5000)
         self.isWinOpen = False
+        self.showPupilROI()
         event.accept()
 
 
