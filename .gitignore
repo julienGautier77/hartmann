@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# local configuration (copy confCamera-example.ini to confCamera.ini)
+confCamera.ini
+
+# Shack-Hartmann reference and measurements (machine specific)
+hartmannRef_*.npz
+*.TIFF
+*.tiff

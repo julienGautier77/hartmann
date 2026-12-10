@@ -1,0 +1,9 @@
+numpy
+scipy
+PyQt6
+pyqtgraph
+qdarkstyle
+Pillow
+git+https://github.com/julienGautier77/visu
+# Allied Vision camera : Vimba X SDK + vmbpy (https://github.com/alliedvision/VmbPy)
+# Basler camera : pypylon
