@@ -35,7 +35,7 @@ pip install -r requirements.txt
   (https://github.com/alliedvision/VmbPy).
 - Basler camera: `pip install pypylon`.
 
-Copy `confCamera-example.ini` to `confCamera.ini` and put the ID of your camera in `camId`.
+`confCamera.ini` is created from `confCamera-SOURCE.ini` at the first start : put the ID of your camera in `camId`.
 `Hartmann.desktop.example` is a launcher template for Linux.
 
 ## Usage

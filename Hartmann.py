@@ -22,8 +22,8 @@ class HARTMANN(QWidget):
     def __init__(self, cam='Hartmann', confFile='confCamera.ini', **kwds):
         super(HARTMANN, self).__init__()
         here = pathlib.Path(__file__).parent
-        if not (here / confFile).exists() and (here / 'confCamera-example.ini').exists():
-            shutil.copy(here / 'confCamera-example.ini', here / confFile)  # first start
+        if not (here / confFile).exists() and (here / 'confCamera-SOURCE.ini').exists():
+            shutil.copy(here / 'confCamera-SOURCE.ini', here / confFile)  # first start
         self.CAM = CAMERA(cam=cam, confFile=confFile, **kwds)
         self.setWindowTitle(self.CAM.windowTitle())
         self.setWindowIcon(self.CAM.windowIcon())
