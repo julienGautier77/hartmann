@@ -299,14 +299,20 @@ class ALLIEDVISION (QWidget):
         
                 self.camParameter["gainMax"] = self.cam0.Gain.get_range()[1]
                 self.camParameter["gainMin"] = self.cam0.Gain.get_range()[0]
-                if self.camParameter["gainMin"] <= int(self.conf.value(self.nbcam+"/gain")) <= self.camParameter["gainMax"]:
-                    self.cam0.Gain.set(int(self.conf.value(self.nbcam+"/gain")))
-                else:
-                    print('gain error: gain set to minimum value')
-                    self.cam0.Gain.set(int(self.camParameter["gainMin"]))
-                
-                self.camParameter["gain"] = self.cam0.Gain.get()
-        
+                try:
+                    if self.camParameter["gainMin"] <= int(self.conf.value(self.nbcam+"/gain")) <= self.camParameter["gainMax"]:
+                        self.cam0.Gain.set(int(self.conf.value(self.nbcam+"/gain")))
+                    else:
+                        print('gain error: gain set to minimum value')
+                        self.cam0.Gain.set(int(self.camParameter["gainMin"]))
+                except Exception as e:
+                    print('warning: camera refused gain setting, keep current gain:', e)
+                try:
+                    self.camParameter["gain"] = self.cam0.Gain.get()
+                except Exception as e:
+                    print('warning: cannot read gain:', e)
+                    self.camParameter["gain"] = self.camParameter["gainMin"]
+
         self.threadRunAcq = ThreadRunAcq(self)
         self.threadRunAcq.newDataRun.connect(self.newImageReceived)
         self.threadRunAcq.newStateCam.connect(self.stateCam)
@@ -379,8 +385,14 @@ class ALLIEDVISION (QWidget):
         '''
         with vmb:
                 with self.cam0:
-                    self.cam0.Gain.set(g) 
-                    self.camParameter["gain"] = self.cam0.Gain.get()
+                    try:
+                        self.cam0.Gain.set(g)
+                    except Exception as e:
+                        print('warning: camera refused gain setting:', e)
+                    try:
+                        self.camParameter["gain"] = self.cam0.Gain.get()
+                    except Exception as e:
+                        print('warning: cannot read gain:', e)
         print("Gain is set to",self.camParameter["gain"])   
             
     # def softTrigger(self):
@@ -560,4 +572,4 @@ class ThreadOneAcq(QtCore.QThread):
 if __name__ == "__main__":       
     #appli = QApplication(sys.argv) 
     e = ALLIEDVISION(cam=None)
-    #appli.exec_()          
+    #appli.exec()          
