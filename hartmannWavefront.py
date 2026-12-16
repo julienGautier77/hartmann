@@ -665,6 +665,7 @@ class WAVEFRONT(QWidget):
         self.lastImage = None
         self.result = None
         self.pending = None
+        self.camAlign = None  # circle + cross of the Alignment tab on the camera image
         self.setup()
         self.thread = ThreadWF(self)
         self.thread.done.connect(self.jobDone)
@@ -675,6 +676,7 @@ class WAVEFRONT(QWidget):
         self.reTimer.setInterval(300)
         self.reTimer.timeout.connect(self.reanalyse)
         self.setupPupilROI()
+        self.setupCamAlign()
         self.actionButton()
         self.loadRef(str(self.confValue('RefFile', self.defaultRefFile)), quiet=True)
         self.resize(1300, 800)
@@ -1251,6 +1253,7 @@ class WAVEFRONT(QWidget):
         self.holePlot.addItem(self.calCircle)
         self.crossItem = pg.ScatterPlotItem(symbol='+', size=40, pen=None, brush=pg.mkBrush('#ff5252'))
         self.holePlot.addItem(self.crossItem)
+        self.centerLines = self.centerCross(self.holePlot)
         vH.addWidget(self.holePlot)
         self.pages['Alignment'] = holeTab
         self.lastLight = None
@@ -1322,6 +1325,7 @@ class WAVEFRONT(QWidget):
         self.detached[title] = win
         win.show()
         page.show()
+        QtCore.QTimer.singleShot(0, self.showCamAlign)
 
     def attachPage(self, title):
         """called when a detached window is closed : the page goes back in the tabs"""
@@ -1339,6 +1343,7 @@ class WAVEFRONT(QWidget):
         pos = sum(1 for t in order[:order.index(title)] if self.tabIndex(t) >= 0)
         self.tabs.insertTab(pos, page, title)
         self.tabs.setCurrentIndex(pos)
+        QtCore.QTimer.singleShot(0, self.showCamAlign)
 
     def toggleExpert(self):
         if not self.expert:
@@ -1467,6 +1472,54 @@ class WAVEFRONT(QWidget):
         self.placePupilROI()
         self.showPupilROI()
 
+    def setupCamAlign(self):
+        '''
+        circle of the hole (calibration) and cross on the light, as in the Alignment
+        tab, also drawn on the camera image
+        '''
+        self.camAlign = None
+        try:
+            p1 = self.CAM.visualisation.p1
+        except Exception:
+            return
+        circle = pg.PlotDataItem(pen=pg.mkPen('#ff5252', width=3))
+        cross = pg.ScatterPlotItem(symbol='+', size=60, pen=None, brush=pg.mkBrush('#ff5252'))
+        for it in (circle, cross):
+            it.setZValue(31)
+            it.setVisible(False)
+            p1.addItem(it)
+        self.camAlign = (circle, cross) + self.centerCross(p1)
+        self.tabs.currentChanged.connect(lambda i: QtCore.QTimer.singleShot(0, self.showCamAlign))
+
+    @staticmethod
+    def centerCross(plot):
+        '''dashed lines through the centre of the camera chip (placed by showLight)'''
+        lines = (pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen('#ffd54f', width=2, style=QtCore.Qt.PenStyle.DashLine)),
+                 pg.InfiniteLine(angle=0, movable=False, pen=pg.mkPen('#ffd54f', width=2, style=QtCore.Qt.PenStyle.DashLine)))
+        for ln in lines:
+            ln.setZValue(30)
+            ln.setVisible(False)
+            plot.addItem(ln, ignoreBounds=True)
+        return lines
+
+    def placeCenter(self, img):
+        '''centre of the chip on the camera image and in the Alignment tab ; hidden without image'''
+        lines = list(self.centerLines) + (list(self.camAlign[2:]) if self.camAlign is not None else [])
+        for k, ln in enumerate(lines):
+            if img is not None:
+                ln.setPos((img.shape[0] - 1) / 2 if k % 2 == 0 else (img.shape[1] - 1) / 2)
+            if ln in self.centerLines:
+                ln.setVisible(img is not None)
+        return None if img is None else ((img.shape[0] - 1) / 2, (img.shape[1] - 1) / 2)
+
+    def showCamAlign(self):
+        '''on the camera image only while the Alignment page is shown (tab or separate window)'''
+        if self.camAlign is None:
+            return
+        on = self.isWinOpen and self.pages['Alignment'].isVisible()
+        for it in self.camAlign:
+            it.setVisible(on)
+
     def placePupilROI(self, source=None):
         '''
         all the circles (and crosses) on self.userPupil, except the one moved (source)
@@ -1525,6 +1578,7 @@ class WAVEFRONT(QWidget):
     def showEvent(self, event):
         self.isWinOpen = True
         self.showPupilROI()
+        QtCore.QTimer.singleShot(0, self.showCamAlign)
         super().showEvent(event)
 
     # ----- images
@@ -2259,6 +2313,9 @@ class WAVEFRONT(QWidget):
         if C is not None and img is not None and tuple(C['shape']) != tuple(img.shape):
             self.alignHoleLabel.setText('calibration recorded with another image size : record the hole again')
             self.alignHoleLabel.setStyleSheet('color: orange')
+            if self.camAlign is not None:
+                for it in self.camAlign[:2]:
+                    it.setData([], [])
             return
         # image around the hole
         ref = C if C is not None else L
@@ -2272,21 +2329,32 @@ class WAVEFRONT(QWidget):
             if nx > 0 and ny > 0:
                 self.holeImage.setImage(crop[:nx, :ny].reshape(nx // b, b, ny // b, b).max((1, 3)), autoLevels=True)
                 self.holeImage.setRect(QtCore.QRectF(i0, j0, nx, ny))
-        if C is None:
-            self.calCircle.setData([], [])
-            self.holeCurve.setData([], [])
-        else:
-            cx, cy, r = C['center'][0], C['center'][1], C['radius']
-            self.calCircle.setData(cx + r * np.cos(t), cy + r * np.sin(t))
-            self.holeCurve.setData(cx + r * np.cos(t), cy + r * np.sin(t))
-        if L is None:
-            self.crossItem.setData([], [])
-        else:
-            self.crossItem.setData([L['center'][0]], [L['center'][1]])
+        camCircle, camCross = self.camAlign[:2] if self.camAlign is not None else (None, None)
+        O = self.placeCenter(img)
+        for circle in (self.calCircle, self.holeCurve, camCircle):
+            if circle is None:
+                continue
+            if C is None:
+                circle.setData([], [])
+            else:
+                cx, cy, r = C['center'][0], C['center'][1], C['radius']
+                circle.setData(cx + r * np.cos(t), cy + r * np.sin(t))
+        for cross in (self.crossItem, camCross):
+            if cross is None:
+                continue
+            if L is None:
+                cross.setData([], [])
+            else:
+                cross.setData([L['center'][0]], [L['center'][1]])
         tiltTxt = '' if self.lastTilt is None else '\ntilt  x %+.1f  y %+.1f urad (relative to the reference)' % (
             self.lastTilt[0] * 1e6, self.lastTilt[1] * 1e6)
+        centerTxt = ''
+        if L is not None and O is not None:
+            centerTxt = '\ncentroid - camera centre (yellow)   dx %+.0f  dy %+.0f um' % (
+                (L['center'][0] - O[0]) * pix, (L['center'][1] - O[1]) * pix)
         if C is None:
-            self.alignHoleLabel.setText('no calibration : Calibration tab, step 1 (hole in place)' + tiltTxt)
+            self.alignHoleLabel.setText('no calibration of the hole : Calibration tab, step 1 (hole in place)'
+                                        + centerTxt + tiltTxt)
             self.alignHoleLabel.setStyleSheet('color: orange')
             return
         if L is None:
@@ -2298,10 +2366,13 @@ class WAVEFRONT(QWidget):
         color = '#66bb6a' if inside else '#ff5252'
         self.calCircle.setPen(pg.mkPen(color, width=3))
         self.crossItem.setBrush(pg.mkBrush(color))
+        if camCircle is not None:
+            camCircle.setPen(pg.mkPen(color, width=3))
+            camCross.setBrush(pg.mkBrush(color))
         txt = ('ALIGNED' if inside else 'NOT ALIGNED') + '\n'
         txt += 'centroid - calibration   dx %+.0f  dy %+.0f um   (%.0f %% of the hole radius)' % (
             dx * pix, dy * pix, 100 * np.hypot(dx, dy) / C['radius'])
-        self.alignHoleLabel.setText(txt + tiltTxt)
+        self.alignHoleLabel.setText(txt + centerTxt + tiltTxt)
         self.alignHoleLabel.setStyleSheet('color: %s' % color)
 
     def clearAlign(self):
@@ -2345,6 +2416,7 @@ class WAVEFRONT(QWidget):
         self.thread.wait(5000)
         self.isWinOpen = False
         self.showPupilROI()
+        self.showCamAlign()
         event.accept()
 
 
