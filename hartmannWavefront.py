@@ -424,6 +424,14 @@ def zonal(g, X, sx, sy):
     return lsqr(A, np.array(b) / scale, atol=1e-12, btol=1e-12, iter_lim=20 * n)[0] * scale
 
 
+# warning in windows mode (analyse) : spots beyond WARN_SHIFT pitch from their lenslet for more than
+# WARN_FRACTION of the lenslets, or slope fit residual above WARN_RESIDUAL x pitch / distance
+# (20 mrad for the MLA300-14AR : 1 mrad ; 64 urad measured on a good image, 5000 urad when it fails)
+WARN_SHIFT = 0.4
+WARN_FRACTION = 0.05
+WARN_RESIDUAL = 0.05
+
+
 def analyse(img, ref, prm):
     '''
     wavefront of the image img with the reference ref (makeReference)
@@ -505,6 +513,16 @@ def analyse(img, ref, prm):
     fit = fits['Cubalchini' if prm.get('recon') == 'Cubalchini' else 'Zernike']
     coeffs = fit['coeffs']
 
+    # windows : a spot shifted by more than pitch/2 is taken in the neighbouring window,
+    # the slopes saturate at +/- pitch / (2 distance) and the wavefront is wrong
+    warning = ''
+    if prm['method'] != 'tracking':
+        shift = np.abs(pos[valid] - Pref[valid]).max(1) / pitchPx
+        far = float(np.mean(shift > WARN_SHIFT))
+        if far > WARN_FRACTION or fit['residual'] > WARN_RESIDUAL * pitch / dist:
+            warning = ('windows : %.0f %% of the spots beyond %.1f pitch from their lenslet, slope fit residual %.3g urad'
+                       ' -> wavefront probably wrong, use Method = tracking' % (100 * far, WARN_SHIFT, fit['residual'] * 1e6))
+
     N = 161
     t = np.linspace(-1, 1, N)
     U, V = np.meshgrid(t, t, indexing='ij')
@@ -536,7 +554,8 @@ def analyse(img, ref, prm):
                tilt=(2 * coeffs[2] / R, 2 * coeffs[3] / R),
                meanTilt=(float(np.mean(sx)), float(np.mean(sy))),
                curvature=(R**2 / (4 * np.sqrt(3) * coeffs[4]) if prm['nbZer'] >= 4 and coeffs[4] != 0 else np.inf),
-               ideal=ref['ideal'], time=time.time() - t0)
+               principal=principalCurvatures(coeffs, R),
+               ideal=ref['ideal'], warning=warning, time=time.time() - t0)
     try:
         res['psf'] = computePSF(res)
     except Exception as e:
@@ -544,6 +563,37 @@ def analyse(img, ref, prm):
         res['psfError'] = str(e)
     res['time'] = time.time() - t0
     return res
+
+
+def principalCurvatures(coeffs, R):
+    '''
+    principal radii of curvature from defocus and astigmatism (Noll, rms, metres)
+    over a pupil of radius R : W = r^2 / (2 Rmean) + sqrt(6) A (r/R)^2 cos 2(theta - axis)
+    gives curvatures 1/Rmean +/- 2 sqrt(6) A / R^2 along axis and axis + 90 deg.
+    Independent of R for a quadratic wavefront. Returns Rmin, Rmax (signed, |Rmin| <= |Rmax|,
+    > 0 diverging), the axis of Rmin (deg from x, -90..90) and the distance between the
+    two focal lines, or None without defocus and astigmatism
+    '''
+    if len(coeffs) < 7:
+        return None
+    Cm = 4 * np.sqrt(3) * coeffs[4] / R**2
+    A = np.hypot(coeffs[5], coeffs[6])
+    h = 2 * np.sqrt(6) * A / R**2
+    axis = 0.5 * np.degrees(np.arctan2(coeffs[5], coeffs[6]))
+    inv = lambda C: 1 / C if C != 0 else np.inf
+    Ra, Rb = inv(Cm + h), inv(Cm - h)  # along axis, perpendicular
+    if abs(Rb) < abs(Ra):
+        Ra, Rb, axis = Rb, Ra, axis + 90
+    axis = (axis + 90) % 180 - 90
+    sep = abs(Rb - Ra) if np.isfinite(Ra) and np.isfinite(Rb) else np.inf
+    return dict(Rmin=float(Ra), Rmax=float(Rb), axis=float(axis), sep=float(sep), cylinder=float(2 * h))
+
+
+def fmtRadius(v):
+    '''radius of curvature (m) : mm below 1 m, plane beyond 10 km'''
+    if not np.isfinite(v) or abs(v) > 1e4:
+        return 'plane'
+    return '%.2f mm' % (v * 1e3) if abs(v) < 1 else '%.4g m' % v
 
 
 # ---------------------------------------------------------------- PSF
@@ -1841,12 +1891,24 @@ class WAVEFRONT(QWidget):
             txt += 'tilt       lost (no reference)\n'
         else:
             txt += 'tilt       x %.1f , y %.1f urad\n' % (res['tilt'][0] * 1e6, res['tilt'][1] * 1e6)
-        txt += 'curvature  %s\n' % ('plane' if not np.isfinite(Rc) or abs(Rc) > 1e4 else '%.4g m' % Rc)
+        txt += 'curvature  %s (mean)\n' % fmtRadius(Rc)
+        pc = res.get('principal')
+        if pc is not None:
+            txt += '           Rmin %s (axis %+.1f° from x), Rmax %s\n' % (fmtRadius(pc['Rmin']), pc['axis'], fmtRadius(pc['Rmax']))
+            txt += '           focal lines %s apart, cylinder %.4g m-1\n' % (fmtRadius(pc['sep']), pc['cylinder'])
         txt += 'rms        %.3g %s Zernike, %.3g %s zonal\n' % (res['rmsModal'] / f, uname, res['rmsZonal'] / f, uname)
         txt += '           %.4f wave (Zernike)\n' % (res['rmsModal'] / lam)
         txt += 'slope fit  residual %.3g urad\n' % (res['residual'] * 1e6)
         txt += 'time       %.0f ms' % (res['time'] * 1e3)
+        warning = res.get('warning', '')
+        if warning:
+            txt = 'WARNING    ' + warning.replace(' -> ', '\n           -> ') + '\n\n' + txt
         self.infoLabel.setText(txt)
+        self.infoLabel.setStyleSheet('color: #ff5252' if warning else '')
+        if warning:
+            self.wfSummary.setText(self.wfSummary.text() + '     WRONG ? use Method = tracking')
+        self.wfSummary.setStyleSheet('font-size: 16px; font-weight: bold; color: %s' % ('#ff5252' if warning else '#ffd54f'))
+        self.wfSummary.setToolTip(warning or self.wfSummary.toolTip())
 
         # spots
         self.showImage()
@@ -2402,7 +2464,10 @@ class WAVEFRONT(QWidget):
                             Wmodal_m=res['Wmodal'], Wzonal_m=res['Wzonal'], zonalRect_m=res['zonalRect'],
                             lenslet_ij=res['g'], lenslet_xy_m=res['X'], slopes_rad=np.c_[res['sx'], res['sy']],
                             Wzonal_lenslet_m=res['Wz'], wavelength_nm=res['prm']['lam'],
-                            image=self.lastImage, params=str(res['prm']))
+                            image=self.lastImage, params=str(res['prm']),
+                            principal_Rmin_Rmax_m=np.array([res['principal']['Rmin'], res['principal']['Rmax']])
+                            if res.get('principal') else np.array([np.inf, np.inf]),
+                            principal_axisRmin_deg=res['principal']['axis'] if res.get('principal') else np.nan)
         with open(fname + '_zernike.txt', 'w', encoding='utf-8') as fi:
             fi.write(str(res['prm']) + '\n\n' + self.infoLabel.text() + '\n\n' + getattr(self, 'zerText', ''))
         self.infoLabel.setText(self.infoLabel.text() + '\nsaved : ' + fname + '.npz')
