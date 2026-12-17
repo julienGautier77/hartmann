@@ -9,3 +9,6 @@ confCamera.ini
 hartmannRef_*.npz
 *.TIFF
 *.tiff
+# wavefronts saved with the Save button (wavefront_<date>_<time>[_name].npz and _zernike.txt)
+wavefront_*.npz
+wavefront_*_zernike.txt
