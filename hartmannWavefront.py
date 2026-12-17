@@ -43,7 +43,7 @@ from PyQt6.QtWidgets import QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox
 from PyQt6.QtWidgets import QPushButton, QDoubleSpinBox, QSpinBox, QAbstractSpinBox
 from PyQt6.QtWidgets import QLabel, QComboBox, QTabWidget, QSplitter, QTableWidget, QTableWidgetItem
 from PyQt6.QtWidgets import QAbstractItemView, QHeaderView, QPlainTextEdit, QListWidget, QListWidgetItem
-from PyQt6.QtWidgets import QMenu, QInputDialog, QLineEdit, QMessageBox
+from PyQt6.QtWidgets import QMenu, QInputDialog, QLineEdit, QMessageBox, QScrollArea, QFrame
 from PyQt6.QtGui import QIcon, QFont, QColor
 from collections import deque
 import sys
@@ -356,6 +356,25 @@ def makeReference(img, prm, ideal=False):
                 pixel=prm['pixel'], ideal=ideal, date=time.strftime('%Y-%m-%d %H:%M:%S'))
 
 
+def makeRelative(img, ref, prm):
+    '''
+    relative reference : the absolute reference ref (calibration, untouched) plus the
+    spot positions measured on img (Prel). The next measurements are then the
+    wavefront difference with img (the reference sphere cancels : curvature 0)
+    '''
+    if ref is None:
+        ref = makeReference(img, prm, ideal=True)
+    ref = dict(ref)
+    ref.pop('Prel', None)
+    res = analyse(img, ref, dict(prm, pupil=0, userPupil=None, curvature=0))  # every lit lenslet
+    index = {tuple(gi): k for k, gi in enumerate(ref['g'])}
+    Prel = np.full(np.shape(ref['P']), np.nan)
+    for gi, pi in zip(res['g'], res['pos']):
+        Prel[index[tuple(gi)]] = pi
+    ref.update(Prel=Prel, relDate=time.strftime('%Y-%m-%d %H:%M:%S'), relLenslets=len(res['g']))
+    return ref
+
+
 # ---------------------------------------------------------------- reconstruction
 
 def zernikeXY(j, x, y):
@@ -447,6 +466,9 @@ def analyse(img, ref, prm):
     if tuple(img.shape) != tuple(ref['shape']):
         raise ValueError('image %s and reference %s have not the same size' % (img.shape, tuple(ref['shape'])))
     Pref, gref = ref['P'], ref['g']
+    # where the spots are expected : the reference spots, or in relative mode the spots
+    # measured on the relative reference image (nan : lenslet without light then)
+    Pc = ref.get('Prel', Pref)
     n = len(Pref)
     sig = pixelNoise(img)
 
@@ -455,8 +477,8 @@ def analyse(img, ref, prm):
         if len(P2) < 4:
             raise ValueError('only %d spots detected' % len(P2))
         c = (P2 * I2[:, None]).sum(0) / I2.sum()
-        lens = int(np.argmin(((Pref - c)**2).sum(1)))  # lenslet at the center of the spots
-        d = ((P2 - Pref[lens])**2).sum(1)
+        lens = int(np.nanargmin(((Pc - c)**2).sum(1)))  # lenslet at the center of the spots
+        d = ((P2 - Pc[lens])**2).sum(1)
         seed = int(np.argmin(d))
         if d[seed] > (0.5 * pitchPx)**2:
             raise ValueError('tracking : no spot near the central reference spot (tilt > pitch/2 ?)')
@@ -469,7 +491,8 @@ def analyse(img, ref, prm):
             if m is not None:
                 pos[k], peak[k] = P2[m], I2[m]
     else:
-        pos, peak = centroids(img, Pref, pitchPx / 2, prm['thr'], sig)
+        pos, peak = centroids(img, Pc, pitchPx / 2, prm['thr'], sig)
+    pos[~np.isfinite(Pc[:, 0])] = np.nan  # relative mode : only the lenslets of the relative reference
 
     up = prm.get('userPupil')
     if up:  # user circle (pixels) : lenslets inside, only the noise threshold
@@ -484,8 +507,8 @@ def analyse(img, ref, prm):
     grid = gridFit(gref[valid], pos[valid])
     g = gref[valid]
     X = Pref[valid] * pix  # lenslet positions (m)
-    sx = (pos[valid, 0] - Pref[valid, 0]) * pix / dist
-    sy = (pos[valid, 1] - Pref[valid, 1]) * pix / dist
+    sx = (pos[valid, 0] - Pc[valid, 0]) * pix / dist
+    sy = (pos[valid, 1] - Pc[valid, 1]) * pix / dist
     Xc = np.array(up[:2]) * pix if up else X.mean(0)  # pupil center
     Rauto = pitch * np.sqrt(valid.sum() / np.pi)  # radius of the disk of same area
     if prm['curvature'] > 0:  # spherical reference wave : add its slopes back
@@ -517,7 +540,7 @@ def analyse(img, ref, prm):
     # the slopes saturate at +/- pitch / (2 distance) and the wavefront is wrong
     warning = ''
     if prm['method'] != 'tracking':
-        shift = np.abs(pos[valid] - Pref[valid]).max(1) / pitchPx
+        shift = np.abs(pos[valid] - Pc[valid]).max(1) / pitchPx
         far = float(np.mean(shift > WARN_SHIFT))
         if far > WARN_FRACTION or fit['residual'] > WARN_RESIDUAL * pitch / dist:
             warning = ('windows : %.0f %% of the spots beyond %.1f pitch from their lenslet, slope fit residual %.3g urad'
@@ -542,7 +565,7 @@ def analyse(img, ref, prm):
     Wzonal[g[:, 0] - gmin[0], g[:, 1] - gmin[1]] = Wz
 
     rmsModal = fit['rms']
-    res = dict(prm=dict(prm), g=g, X=X, Xc=Xc, R=R, Rauto=Rauto, pos=pos[valid], Pref=Pref[valid],
+    res = dict(prm=dict(prm), g=g, X=X, Xc=Xc, R=R, Rauto=Rauto, pos=pos[valid], Pref=Pc[valid],
                sx=sx, sy=sy, coeffs=coeffs, remove=remove, Wmodal=Wmodal, Wzonal=Wzonal, Wz=Wz,
                zonalRect=((X[:, 0].min() - Xc[0] - pitch / 2), (X[:, 1].min() - Xc[1] - pitch / 2),
                           Wzonal.shape[0] * pitch, Wzonal.shape[1] * pitch),
@@ -711,6 +734,8 @@ class WAVEFRONT(QWidget):
         self.defaultRefFile = os.path.join(confDir, 'hartmannRef_%s.npz' % self.name)
         self.ref = None  # reference grid (None : ideal grid from each image)
         self.refWanted = False  # next (averaged) image -> reference
+        self.relRef = None  # relative reference (None : absolute measurement)
+        self.relWanted = False  # next (averaged) image -> relative reference
         self.acc = []  # images to average
         self.lastImage = None
         self.result = None
@@ -825,23 +850,19 @@ class WAVEFRONT(QWidget):
         vLeft = QVBoxLayout(left)
         vLeft.setContentsMargins(0, 0, 0, 0)
 
-        group = QGroupBox('Sensor')
-        g = QGridLayout(group)
-        g.addWidget(QLabel('MLA'), 0, 0)
-        self.presetBox = self.combo('Mla', list(MLA_PRESETS) + ['custom'], 'MLA300-14AR')
-        g.addWidget(self.presetBox, 0, 1)
-        g.addWidget(QLabel('Pitch'), 1, 0)
-        g.addWidget(self.spin('Pitch', 300, 1, 5000, 2, ' um'), 1, 1)
-        g.addWidget(QLabel('Distance MLA-sensor'), 2, 0)
-        d = self.spin('Distance', 14.6, 0.01, 1000, 3, ' mm', 0.01)
-        d.setToolTip('lever arm of the slopes (~ focal length of the lenslets)\n'
-                     'to calibrate with a spherical wave of known radius (defocus)')
-        g.addWidget(d, 2, 1)
-        g.addWidget(QLabel('Camera pixel'), 3, 0)
-        g.addWidget(self.spin('Pixel', 2.4, 0.01, 100, 3, ' um'), 3, 1)
-        g.addWidget(QLabel('Wavelength'), 4, 0)
-        g.addWidget(self.spin('Lambda', 800, 100, 20000, 1, ' nm'), 4, 1)
-        vLeft.addWidget(group)
+        # at the top : camera Run / Snap / Stop, and Open / Analyse / Save of the wavefront
+        vLeft.addLayout(self.cameraButtons())
+        self.liveBox = QCheckBox('analyse the camera images')
+        self.liveBox.setChecked(True)
+        vLeft.addWidget(self.liveBox)
+        hb = QHBoxLayout()
+        self.openButton = QPushButton('Open image')
+        self.analyseButton = QPushButton('Analyse again')
+        self.saveButton = QPushButton('Save')
+        self.saveButton.setEnabled(False)
+        for b in (self.openButton, self.analyseButton, self.saveButton):
+            hb.addWidget(b)
+        vLeft.addLayout(hb)
 
         group = QGroupBox('Analysis')
         g = QGridLayout(group)
@@ -875,7 +896,44 @@ class WAVEFRONT(QWidget):
         g.addWidget(self.helpLabel, len(rows) + 1, 0, 1, 2)
         vLeft.addWidget(group)
 
-        group = QGroupBox('Reference')
+        group = QGroupBox('Relative ref.')
+        group.setToolTip('relative measurement : the wavefront is the difference with the relative reference\n'
+                         '(e.g. with the optics - without), the absolute reference (calibration) is not changed')
+        g = QGridLayout(group)
+        self.takeRelButton = QPushButton('Take as relative reference')
+        self.takeRelButton.setToolTip('the next image(s) of the camera (NbAvg averaged) become the relative reference')
+        self.lastRelButton = QPushButton('Last image as rel. ref.')
+        self.absButton = QPushButton('Back to absolute')
+        self.absButton.setEnabled(False)
+        g.addWidget(self.takeRelButton, 0, 0, 1, 2)
+        g.addWidget(self.lastRelButton, 1, 0)
+        g.addWidget(self.absButton, 1, 1)
+        self.relLabel = QLabel('absolute measurement')
+        self.relLabel.setWordWrap(True)
+        g.addWidget(self.relLabel, 2, 0, 1, 2)
+        vLeft.addWidget(group)
+
+        group = QGroupBox('Sensor')
+        self.sensorGroup = group
+        g = QGridLayout(group)
+        g.addWidget(QLabel('MLA'), 0, 0)
+        self.presetBox = self.combo('Mla', list(MLA_PRESETS) + ['custom'], 'MLA300-14AR')
+        g.addWidget(self.presetBox, 0, 1)
+        g.addWidget(QLabel('Pitch'), 1, 0)
+        g.addWidget(self.spin('Pitch', 300, 1, 5000, 2, ' um'), 1, 1)
+        g.addWidget(QLabel('Distance MLA-sensor'), 2, 0)
+        d = self.spin('Distance', 14.6, 0.01, 1000, 3, ' mm', 0.01)
+        d.setToolTip('lever arm of the slopes (~ focal length of the lenslets)\n'
+                     'to calibrate with a spherical wave of known radius (defocus)')
+        g.addWidget(d, 2, 1)
+        g.addWidget(QLabel('Camera pixel'), 3, 0)
+        g.addWidget(self.spin('Pixel', 2.4, 0.01, 100, 3, ' um'), 3, 1)
+        g.addWidget(QLabel('Wavelength'), 4, 0)
+        g.addWidget(self.spin('Lambda', 800, 100, 20000, 1, ' nm'), 4, 1)
+        vLeft.addWidget(group)
+
+        group = QGroupBox('Absolute ref.')
+        self.refGroup = group
         g = QGridLayout(group)
         g.addWidget(QLabel('Ref. wave radius'), 0, 0)
         c = self.spin('Curv', 0, 0, 1e6, 1, ' mm')
@@ -900,24 +958,20 @@ class WAVEFRONT(QWidget):
         g.addWidget(self.refLabel, 4, 0, 1, 2)
         vLeft.addWidget(group)
 
-        self.liveBox = QCheckBox('analyse the camera images')
-        self.liveBox.setChecked(True)
-        vLeft.addWidget(self.liveBox)
-        hb = QHBoxLayout()
-        self.openButton = QPushButton('Open image')
-        self.analyseButton = QPushButton('Analyse again')
-        self.saveButton = QPushButton('Save')
-        self.saveButton.setEnabled(False)
-        for b in (self.openButton, self.analyseButton, self.saveButton):
-            hb.addWidget(b)
-        vLeft.addLayout(hb)
         self.infoLabel = QLabel('')
         self.infoLabel.setWordWrap(True)
         self.infoLabel.setFont(QFont('Consolas', 9))
         self.infoLabel.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         vLeft.addWidget(self.infoLabel)
         vLeft.addStretch(1)
-        hMain.addWidget(left)
+        # scroll bar when the window is not high enough for the whole panel
+        scroll = QScrollArea()
+        scroll.setWidget(left)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFixedWidth(left.width() + scroll.verticalScrollBar().sizeHint().width() + 4)
+        hMain.addWidget(scroll)
 
         # ---- right : tabs
         self.tabs = QTabWidget()
@@ -933,6 +987,17 @@ class WAVEFRONT(QWidget):
                                  '    (R. Cubalchini, JOSA 69, 972 (1979))\n'
                                  'zonal : least squares integration on the lenslet grid (Southwell)')
         hb.addWidget(self.reconBox)
+        hb.addSpacing(20)
+        # unit of the map : the same parameter as 'Unit' in the Analysis panel (both follow each other)
+        hb.addWidget(QLabel('Unit'))
+        self.wfUnitBox = QComboBox()
+        self.wfUnitBox.addItems(list(UNITS))
+        self.wfUnitBox.setCurrentText(self.params['Unit'].currentText())
+        self.wfUnitBox.setToolTip('unit of the wavefront map and of the information text (also in the Analysis panel)')
+        self.noWheel(self.wfUnitBox)
+        self.wfUnitBox.currentTextChanged.connect(self.params['Unit'].setCurrentText)
+        self.params['Unit'].currentTextChanged.connect(self.wfUnitBox.setCurrentText)
+        hb.addWidget(self.wfUnitBox)
         hb.addSpacing(30)
         self.wfSummary = QLabel('rms  -     PV  -     (no measurement yet)')
         self.wfSummary.setStyleSheet('font-size: 16px; font-weight: bold; color: #ffd54f')
@@ -1313,6 +1378,7 @@ class WAVEFRONT(QWidget):
         self.setupPages()
         hMain.addWidget(self.tabs, 1)
         self.presetChanged(init=True)
+        self.lockCalibration()
 
     # ----- tabs : order, expert (calibration) tabs behind a password, detachable windows
     def setupPages(self):
@@ -1409,6 +1475,7 @@ class WAVEFRONT(QWidget):
                     self.tabs.addTab(self.pages[title], title)
             self.tabs.setCurrentIndex(self.tabIndex(EXPERT_TABS[0]))
             self.expertButton.setText('Exit calibration')
+            self.lockCalibration()
         else:
             self.expert = False
             for title in EXPERT_TABS:
@@ -1418,6 +1485,7 @@ class WAVEFRONT(QWidget):
                 if i >= 0:
                     self.tabs.removeTab(i)
             self.expertButton.setText('Calibration mode')
+            self.lockCalibration()
 
     def actionButton(self):
         self.presetBox.currentTextChanged.connect(lambda t: self.presetChanged())
@@ -1426,6 +1494,9 @@ class WAVEFRONT(QWidget):
         self.loadRefButton.clicked.connect(lambda: self.loadRef())
         self.saveRefButton.clicked.connect(self.saveRefAs)
         self.clearRefButton.clicked.connect(self.clearRef)
+        self.takeRelButton.clicked.connect(self.takeRelRef)
+        self.lastRelButton.clicked.connect(self.lastImageRelRef)
+        self.absButton.clicked.connect(lambda: self.setRelRef(None))
         self.openButton.clicked.connect(self.openImage)
         self.analyseButton.clicked.connect(self.reanalyse)
         self.saveButton.clicked.connect(self.save)
@@ -1470,16 +1541,40 @@ class WAVEFRONT(QWidget):
             self.params['Distance'].setValue(dist)
         if not custom:
             self.params['Distance'].setEnabled(True)  # distance : calibrated value kept editable
+        if not getattr(self, 'expert', False):  # sensor locked outside the calibration mode
+            for key in ('Pitch', 'Distance'):
+                self.params[key].setEnabled(False)
 
-    def prm(self):
+    def lockCalibration(self):
+        '''
+        the calibration (sensor : MLA, pitch, distance, pixel ; reference : take, last image,
+        load, none, radius of the reference wave) can be changed only in the calibration mode
+        (password) ; the wavelength and 'Save as' stay free
+        '''
+        on = self.expert
+        locked = [self.presetBox, self.params['Pixel'], self.params['Curv'],
+                  self.takeRefButton, self.lastRefButton, self.loadRefButton, self.clearRefButton]
+        for w in locked:
+            w.setEnabled(on)
+        self.presetChanged(init=True)  # pitch and distance : by the preset in calibration mode, locked otherwise
+        tip = '' if on else 'locked : click "Calibration mode" (password) to change the calibration'
+        for g in (self.sensorGroup, self.refGroup):
+            g.setToolTip(tip)
+            g.setTitle(g.title().split(' (')[0] + ('' if on else ' (locked)'))
+
+    def prm(self, relative=True):
+        '''analysis parameters ; relative mode : no reference sphere (it cancels), relative = date'''
         P = self.params
         remove = ([2, 3] if P['RemTilt'].isChecked() else []) + ([4] if P['RemDefocus'].isChecked() else [])
-        return dict(pitch=P['Pitch'].value(), pixel=P['Pixel'].value(), distance=P['Distance'].value(),
+        prm = dict(pitch=P['Pitch'].value(), pixel=P['Pixel'].value(), distance=P['Distance'].value(),
                     lam=P['Lambda'].value(), thr=P['Thr'].value(), level=P['Level'].value(),
                     pupil=P['Pupil'].value(), method=P['Method'].currentText(), nbZer=P['NbZer'].value(),
                     radius=P['Radius'].value(), curvature=P['Curv'].value(), remove=remove,
                     recon=P['Recon'].currentText(),
                     userPupil=self.userPupil if P['PupilMode'].currentText() == 'user circle' else None)
+        if relative and self.relRef is not None:
+            prm.update(curvature=0, relative=self.relRef['relDate'])
+        return prm
 
     # ----- user pupil (circle + cross on the camera image and in the Spots tab)
     def pupilModeWidget(self):
@@ -1625,6 +1720,51 @@ class WAVEFRONT(QWidget):
         if self.params['PupilMode'].currentText() == 'user circle':
             self.reTimer.start()
 
+    # ----- camera : Run / Snap / Stop from this window
+    def cameraButtons(self):
+        '''
+        Run, Snap and Stop of the camera window, also here : each one clicks the camera's own
+        button, so both windows stay in the same state ; enabled as the camera's ones
+        (refreshed every 300 ms while this window is shown)
+        '''
+        hb = QHBoxLayout()
+        self.camButtons = {}
+        for key, text, icon, tip in (
+                ('run', 'Run', 'iconPlay', 'continuous acquisition of the camera'),
+                ('snap', 'Snap', 'iconSnap', 'one acquisition of the camera (nb of shots set in the camera window)'),
+                ('stop', 'Stop', 'iconStop', 'stop the acquisition of the camera')):
+            b = QPushButton(text)
+            path = getattr(self.CAM, icon, None)
+            if path:
+                b.setIcon(QIcon(str(path)))
+            b.setToolTip(tip)
+            b.setMinimumHeight(32)
+            b.clicked.connect(lambda checked=False, k=key: self.cameraClick(k))
+            hb.addWidget(b)
+            self.camButtons[key] = b
+        self.camTimer = QtCore.QTimer(self)
+        self.camTimer.timeout.connect(self.updateCameraButtons)
+        self.camTimer.start(300)
+        self.updateCameraButtons()
+        return hb
+
+    def cameraButton(self, key):
+        '''the camera window's own button (None without camera)'''
+        if not getattr(self.CAM, 'isConnected', False):
+            return None
+        return getattr(self.CAM, key + 'Button', None)
+
+    def cameraClick(self, key):
+        b = self.cameraButton(key)
+        if b is not None and b.isEnabled():
+            b.click()
+        self.updateCameraButtons()
+
+    def updateCameraButtons(self):
+        for key, b in self.camButtons.items():
+            cb = self.cameraButton(key)
+            b.setEnabled(cb is not None and cb.isEnabled())
+
     def showEvent(self, event):
         self.isWinOpen = True
         self.showPupilROI()
@@ -1639,7 +1779,7 @@ class WAVEFRONT(QWidget):
             return None
 
     def imageReceived(self, data):
-        if not (self.isWinOpen and (self.liveBox.isChecked() or self.refWanted or self.holeWanted)):
+        if not (self.isWinOpen and (self.liveBox.isChecked() or self.refWanted or self.relWanted or self.holeWanted)):
             return
         try:  # saturation level : bit depth of the camera pixel format
             self.satLevel = 2**int(self.CAM.CAM.camParameter['bitDepth']) - 1
@@ -1667,6 +1807,10 @@ class WAVEFRONT(QWidget):
             self.refWanted = False
             self.setRefButtons('Take reference')
             self.submit('ref', img)
+        elif self.relWanted:
+            self.relWanted = False
+            self.takeRelButton.setText('Take as relative reference')
+            self.submit('rel', img)
         else:
             self.submit('analyse', img)
 
@@ -1694,9 +1838,10 @@ class WAVEFRONT(QWidget):
     # ----- computation thread : one job at a time, the last request is kept
     def submit(self, kind, img):
         self.confSave()
-        job = (kind, img, self.ref, self.prm())
+        ref = self.relRef if (kind == 'analyse' and self.relRef is not None) else self.ref
+        job = (kind, img, ref, self.prm(relative=(kind == 'analyse')))
         if self.thread.isRunning():
-            if self.pending is None or self.pending[0] != 'ref':  # do not drop a reference request
+            if self.pending is None or self.pending[0] not in ('ref', 'rel'):  # do not drop a reference request
                 self.pending = job
             return
         self.thread.job = job
@@ -1751,6 +1896,9 @@ class WAVEFRONT(QWidget):
             self.saveRef(str(self.confValue('RefFile', '') or self.defaultRefFile))
             self.submit('analyse', self.lastImage)
             return
+        if kind == 'rel':
+            self.setRelRef(res)
+            return
         self.result = res
         self.saveButton.setEnabled(True)
         self.showResult(res)
@@ -1781,6 +1929,8 @@ class WAVEFRONT(QWidget):
 
     def setRef(self, ref):
         self.ref = ref
+        if getattr(self, 'relRef', None) is not None:  # measured with the former absolute reference
+            self.setRelRef(None, reanalyse=False)
         if ref is None:
             self.refLabel.setText('no reference : ideal grid (nominal pitch), tilts lost')
             self.refLabel.setStyleSheet('color: orange')
@@ -1796,6 +1946,34 @@ class WAVEFRONT(QWidget):
             self.refLabel.setStyleSheet('')
         self.refLabel.setText(txt)
         self.updateCalLabels()
+
+    # ----- relative reference
+    def takeRelRef(self):
+        if self.relWanted:  # cancel
+            self.relWanted = False
+            self.takeRelButton.setText('Take as relative reference')
+            return
+        self.relWanted = True
+        self.acc = []
+        self.takeRelButton.setText('Waiting image ... (cancel)')
+
+    def lastImageRelRef(self):
+        if self.lastImage is not None:
+            self.submit('rel', self.lastImage)
+
+    def setRelRef(self, rel, reanalyse=True):
+        '''rel : from makeRelative, None : back to absolute measurements'''
+        self.relRef = rel
+        self.absButton.setEnabled(rel is not None)
+        if rel is None:
+            self.relLabel.setText('absolute measurement')
+            self.relLabel.setStyleSheet('')
+        else:
+            self.relLabel.setText('RELATIVE to the image of %s (%d lenslets)\nwavefront = image - rel. ref.'
+                                  % (rel['relDate'][11:], rel['relLenslets']))
+            self.relLabel.setStyleSheet('color: #4fc3f7')
+        if reanalyse:
+            self.reanalyse()
 
     def saveRef(self, fname):
         if self.ref is None or not fname:
@@ -1875,14 +2053,16 @@ class WAVEFRONT(QWidget):
         self.wfBar.setLevels((-m, m) if m > 0 else (-1, 1))
         self.wfPlot.setTitle('%s  rms %.3g %s  PV %.3g %s%s' % (
             self.reconBox.currentText(), rms / f, uname, pv / f, uname, ('   (removed : %s)' % rem) if rem else ''))
-        self.wfSummary.setText('rms %.4g %s     PV %.4g %s' % (rms / f, uname, pv / f, uname))
+        rel = prm.get('relative')
+        self.wfSummary.setText('%srms %.4g %s     PV %.4g %s' % ('RELATIVE   ' if rel else '', rms / f, uname, pv / f, uname))
         self.wfSummary.setToolTip('wavefront %s%s' % (self.reconBox.currentText(), (', without ' + rem) if rem else ''))
 
         self.showZernike(res)
 
         # info
         Rc = res['curvature']
-        txt = 'lenslets   %d / %d (ref.)\n' % (res['nbValid'], res['nbRef'])
+        txt = ('RELATIVE   to the image of %s (difference)\n' % rel) if rel else ''
+        txt += 'lenslets   %d / %d (ref.)\n' % (res['nbValid'], res['nbRef'])
         txt += 'pupil      center %.3f , %.3f mm\n' % (res['Xc'][0] * 1e3, res['Xc'][1] * 1e3)
         txt += '           diameter %.2f mm (same area)\n' % (2e3 * res['Rauto'])
         if prm.get('userPupil'):
@@ -2477,6 +2657,7 @@ class WAVEFRONT(QWidget):
             win.close()
         self.confSave()
         self.refWanted = False
+        self.relWanted = False
         self.pending = None
         self.thread.wait(5000)
         self.isWinOpen = False
@@ -2514,7 +2695,7 @@ class PageWindow(QWidget):
 
 class ThreadWF(QtCore.QThread):
     '''
-    computation of one job : ('ref', img, ref, prm) or ('analyse', img, ref, prm)
+    computation of one job : ('ref', img, ref, prm), ('rel', img, ref, prm) or ('analyse', img, ref, prm)
     '''
     done = QtCore.pyqtSignal(object)
     error = QtCore.pyqtSignal(str)
@@ -2533,6 +2714,8 @@ class ThreadWF(QtCore.QThread):
         try:
             if kind == 'ref':
                 self.done.emit(('ref', makeReference(img, prm)))
+            elif kind == 'rel':
+                self.done.emit(('rel', makeRelative(img, ref, prm)))
             else:
                 if ref is None:
                     ref = makeReference(img, prm, ideal=True)

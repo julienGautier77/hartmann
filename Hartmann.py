@@ -41,9 +41,13 @@ class HARTMANN(QWidget):
         vbox.addWidget(self.CAM)
 
     def openWavefront(self):
-        self.WF.show()
+        '''open the wavefront window, or bring it to the front if already open'''
+        if self.WF.isMinimized():
+            self.WF.showNormal()
+        else:
+            self.WF.show()
         self.WF.raise_()
-        self.WF.showNormal()
+        self.WF.activateWindow()
 
     def closeEvent(self, event):
         if self.WF.isWinOpen:
