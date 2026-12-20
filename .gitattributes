@@ -1,0 +1,3 @@
+# Line endings : text files are stored with LF in the repository
+# (a Windows checkout with core.autocrlf=true gets CRLF in its working tree).
+* text=auto
